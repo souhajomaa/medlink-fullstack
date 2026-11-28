@@ -5,6 +5,14 @@ const RAW = String(getSecret('encryption_key'));
 const KEY_V2 = crypto.createHash('sha256').update(RAW).digest();   // 32 octets exacts
 const KEY_V1 = Buffer.from(crypto.createHash('sha256').update(RAW).digest('base64').slice(0, 32)); // ancien format
 
+const IV_LENGTH = 12;
+const LEGACY_IV_LENGTH = 16;
+const AUTH_TAG_LENGTH = 16;
+
+/**
+ * Chiffrement AES-256-GCM.
+ * Format : IV:encrypted:authTag
+ */
 export function encrypt(text) {
     const iv = crypto.randomBytes(12);
     const cipher = crypto.createCipheriv('aes-256-gcm', KEY_V2, iv);
