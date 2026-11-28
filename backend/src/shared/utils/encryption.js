@@ -1,17 +1,9 @@
-
-import crypto from 'node:crypto';
+import crypto from 'crypto';
 import { getSecret } from './secrets.js';
 
-// La clé doit être une clé AES-256 encodée en hexadécimal (32 octets).
-const ENCRYPTION_KEY = getSecret('encryption_key');
-
-if (!/^[0-9a-fA-F]{64}$/.test(ENCRYPTION_KEY)) {
-    throw new Error(
-        'ENCRYPTION_KEY doit contenir exactement 64 caractères hexadécimaux.'
-    );
-}
-
-const KEY = Buffer.from(ENCRYPTION_KEY, 'hex');
+const RAW = String(getSecret('encryption_key'));
+const KEY_V2 = crypto.createHash('sha256').update(RAW).digest();   // 32 octets exacts
+const KEY_V1 = Buffer.from(crypto.createHash('sha256').update(RAW).digest('base64').slice(0, 32)); // ancien format
 
 const IV_LENGTH = 12;
 const LEGACY_IV_LENGTH = 16;
@@ -22,75 +14,21 @@ const AUTH_TAG_LENGTH = 16;
  * Format : IV:encrypted:authTag
  */
 export function encrypt(text) {
-    if (text === null || text === undefined || text === '') {
-        return null;
-    }
-
-    const iv = crypto.randomBytes(IV_LENGTH);
-    const cipher = crypto.createCipheriv('aes-256-gcm', KEY, iv);
-
-    let encrypted = cipher.update(String(text), 'utf8', 'hex');
-    encrypted += cipher.final('hex');
-
-    const authTag = cipher.getAuthTag();
-
-    return [
-        iv.toString('hex'),
-        encrypted,
-        authTag.toString('hex')
-    ].join(':');
+    const iv = crypto.randomBytes(12);
+    const cipher = crypto.createCipheriv('aes-256-gcm', KEY_V2, iv);
+    const enc = Buffer.concat([cipher.update(String(text), 'utf8'), cipher.final()]);
+    return ['v2', iv.toString('hex'), cipher.getAuthTag().toString('hex'), enc.toString('hex')].join(':');
 }
 
-/**
- * Déchiffrement AES-256-GCM.
- * Accepte les IV GCM de 12 octets et les anciens IV de 16 octets.
- */
-export function decrypt(encryptedText) {
-    if (!encryptedText) {
-        return null;
+export function decrypt(text) {
+    if (text.startsWith('v2:')) {
+        const [, iv, tag, data] = text.split(':');
+        const d = crypto.createDecipheriv('aes-256-gcm', KEY_V2, Buffer.from(iv, 'hex'));
+        d.setAuthTag(Buffer.from(tag, 'hex'));
+        return Buffer.concat([d.update(Buffer.from(data, 'hex')), d.final()]).toString('utf8');
     }
-
-    try {
-        const parts = encryptedText.split(':');
-
-        if (parts.length !== 3) {
-            return null;
-        }
-
-        const [ivHex, encrypted, authTagHex] = parts;
-
-        if (
-            !/^(?:[0-9a-fA-F]{2})+$/.test(ivHex) ||
-            !/^(?:[0-9a-fA-F]{2})*$/.test(encrypted) ||
-            !/^(?:[0-9a-fA-F]{2})+$/.test(authTagHex)
-        ) {
-            return null;
-        }
-
-        const iv = Buffer.from(ivHex, 'hex');
-        const authTag = Buffer.from(authTagHex, 'hex');
-
-        if (
-            ![IV_LENGTH, LEGACY_IV_LENGTH].includes(iv.length) ||
-            authTag.length !== AUTH_TAG_LENGTH
-        ) {
-            return null;
-        }
-
-        const decipher = crypto.createDecipheriv(
-            'aes-256-gcm',
-            KEY,
-            iv
-        );
-
-        decipher.setAuthTag(authTag);
-
-        let decrypted = decipher.update(encrypted, 'hex', 'utf8');
-        decrypted += decipher.final('utf8');
-
-        return decrypted;
-    } catch {
-        console.error('Échec du déchiffrement AES-GCM.');
-        return null;
-    }
+    // Ancien format CBC (données déjà en base) : lecture seule
+    const [iv, ...rest] = text.split(':');
+    const d = crypto.createDecipheriv('aes-256-cbc', KEY_V1, Buffer.from(iv, 'hex'));
+    return Buffer.concat([d.update(Buffer.from(rest.join(':'), 'hex')), d.final()]).toString('utf8');
 }
